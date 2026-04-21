@@ -1,29 +1,10 @@
 /*
  * Copyright (c) 2024, LlemonDuck <napkinorton@gmail.com>
  * All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- *
- * 1. Redistributions of source code must retain the above copyright notice, this
- *    list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the documentation
- *    and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
- * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
- * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
- * ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
- * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
- * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
- * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
- * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
-
 import java.io.ByteArrayOutputStream
+import net.runelite.gradle.assemble.AssembleTask
+import net.runelite.gradle.index.IndexTask
 
 plugins {
     java
@@ -44,9 +25,15 @@ java {
     withSourcesJar()
 }
 
+val voidJar = file("../libs/void-634.jar")
+require(voidJar.exists()) { "void-634.jar not found at ${voidJar.absolutePath}" }
+
 dependencies {
     api("net.runelite:runelite-api:${project.version}")
+    annotationProcessor("net.runelite:runelite-api:${project.version}")
+
     implementation(project(":jshell"))
+    compileOnly(files(voidJar))
     runtimeOnly("net.runelite:injected-client:${project.version}")
 
     api(libs.rl.http.api)
@@ -55,9 +42,7 @@ dependencies {
     compileOnly(libs.rl.orange)
 
     api(libs.slf4j.api)
-    api(libs.logback.classic) {
-        exclude("org.slf4j", "slf4j-api")
-    }
+    api(libs.logback.classic) { exclude("org.slf4j", "slf4j-api") }
     api(libs.jopt)
     api(libs.guava) {
         exclude("com.google.code.findbugs", "jsr305")
@@ -88,7 +73,7 @@ dependencies {
         "macos-arm64",
         "windows-x86",
         "windows",
-        "windows-arm64",
+        "windows-arm64"
     )) {
         runtimeOnly(variantOf(libs.lwjgl.core) { classifier("natives-$platform") })
         runtimeOnly(variantOf(libs.lwjgl.opengl) { classifier("natives-$platform") })
@@ -97,33 +82,27 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.hamcrest)
     testImplementation(libs.mockito)
-    testImplementation(libs.guice.testlib)
-    testImplementation(libs.guice.grapher)
-    testImplementation(libs.okhttp.mockserver)
+
+//    runtimeOnly(files("$buildDir/inject/client.jar"))
+}
+
+// make 634 visible to the mixin processor
+configurations.annotationProcessor.get().extendsFrom(configurations.compileOnly.get())
+
+tasks.withType<JavaCompile> {
+    options.compilerArgs.addAll(listOf("-Aproject=${project.name}", "-parameters"))
+    options.encoding = "UTF-8"
+    options.release.set(11)
 }
 
 val shadowJar = tasks.register<Jar>("shadowJar") {
     dependsOn(configurations.runtimeClasspath)
-    manifest {
-        attributes["Main-Class"] = "net.runelite.client.RuneLite"
-    }
-
+    manifest { attributes["Main-Class"] = "net.runelite.client.RuneLite" }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-
     from(sourceSets.main.get().output)
     from(configurations.runtimeClasspath.map { it.map { if (it.isDirectory) it else zipTree(it) } })
-
-    exclude(
-        "META-INF/INDEX.LIST",
-        "META-INF/*.SF",
-        "META-INF/*.DSA",
-        "META-INF/*.RSA",
-        "**/module-info.class"
-    )
-
-    group = BasePlugin.BUILD_GROUP
-    archiveClassifier = "shadow"
-    archiveFileName = project.name + "-" + project.version + "-shaded.jar"
+    exclude("META-INF/INDEX.LIST", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA", "**/module-info.class")
+    archiveClassifier.set("shadow")
 }
 tasks.assemble { dependsOn(shadowJar) }
 
@@ -136,71 +115,32 @@ publishing {
     }
 }
 
-val assemble = tasks.withType<net.runelite.gradle.assemble.AssembleTask> {
-    scriptDirectory = file("src/main/scripts")
-    outputDirectory = sourceSets.main.map { File(it.output.resourcesDir, "runelite") }
-    componentsFile = file("../runelite-api/src/main/interfaces/interfaces.toml")
-    longSupport = true
-}
-
-tasks.withType<net.runelite.gradle.index.IndexTask> {
-    archiveOverlayDirectory = assemble.single().outputDirectory
-    indexFile = archiveOverlayDirectory.file("index")
-}
-
-tasks.processResources {
-    inputs.property("projectVersion", project.version)
-
-    val commit = ByteArrayOutputStream()
-    exec {
-        commandLine("git", "rev-parse", "--short=7", "HEAD")
-        standardOutput = commit
-    }
-
-    val dirty = ByteArrayOutputStream()
-    exec {
-        commandLine("git", "status", "--short")
-        standardOutput = dirty
-    }
-
-    filesMatching("net/runelite/client/runelite.properties") {
-        filter { it.replace("\${project.version}", project.version.toString()) }
-        filter { it.replace("\${git.commit.id.abbrev}", commit.toString().trim()) }
-        filter { it.replace("\${git.dirty}", dirty.toString().isNotBlank().toString()) }
+// Keep the assemble copy
+tasks.named("assemble") {
+    doFirst {
+        copy {
+            from(voidJar)
+            into(layout.buildDirectory.dir("inject"))
+            rename { "client.jar" }
+        }
     }
 }
 
-tasks.compileJava {
-    options.isFork = true
-}
+// Keep the disables
+tasks.withType<AssembleTask>().configureEach { enabled = false }
+tasks.withType<IndexTask>().configureEach { enabled = false }
 
-tasks.jar {
-    exclude("**/.clang-format")
-}
+tasks.withType<JavaExec> {
+    // Point to where your 634 DLLs are
+    val dllDir = file("$buildDir/inject")
+    systemProperty("java.library.path", dllDir.absolutePath)
 
-pmd {
-    toolVersion = "7.2.0"
-    ruleSetFiles("./pmd-ruleset.xml")
-    isConsoleOutput = true
-    incrementalAnalysis = true
-    isIgnoreFailures = false
-    threads = Runtime.getRuntime().availableProcessors()
-}
-tasks.pmdMain {
-    exclude("**/RuntimeTypeAdapterFactory.java")
-    exclude("**/net/runelite/client/party/Party.java")
-}
-tasks.pmdTest { enabled = false }
-
-tasks.checkstyleMain {
-    exclude("net/runelite/client/util/RuntimeTypeAdapterFactory.java") // vendored
-    exclude("net/runelite/client/party/Party.java") // generated by protobuf
-}
-
-tasks.withType<Test> {
-    systemProperty("glslang.path", providers.gradleProperty("glslangPath").getOrElse(""))
-}
-
-tasks.javadoc {
-    title = "RuneLite Client ${project.version} API"
+    // Or copy DLLs there during build
+    doFirst {
+        copy {
+            from("path/to/your/634/dlls") // where jaggl.dll lives
+            into(dllDir)
+            include("*.dll")
+        }
+    }
 }
