@@ -487,27 +487,35 @@ public class ItemManager
 	 * @param itemId
 	 * @return
 	 */
-	private AsyncBufferedImage loadImage(int itemId, int quantity, boolean stackable)
-	{
-		AsyncBufferedImage img = new AsyncBufferedImage(clientThread, Constants.ITEM_SPRITE_WIDTH, Constants.ITEM_SPRITE_HEIGHT, BufferedImage.TYPE_INT_ARGB);
-		clientThread.invoke(() ->
-		{
-			if (client.getGameState().ordinal() < GameState.LOGIN_SCREEN.ordinal())
-			{
-				return false;
-			}
-			SpritePixels sprite = client.createItemSprite(itemId, quantity, 1, SpritePixels.DEFAULT_SHADOW_COLOR,
-				stackable ? ItemQuantityMode.ALWAYS : ItemQuantityMode.NEVER, false, CLIENT_DEFAULT_ZOOM);
-			if (sprite == null)
-			{
-				return false;
-			}
-			sprite.toBufferedImage(img);
-			img.loaded();
-			return true;
-		});
-		return img;
-	}
+    private AsyncBufferedImage loadImage(int itemId, int quantity, boolean stackable)
+    {
+        // --- VOID-634 PATCH ---
+        if (Boolean.getBoolean("void.local"))
+        {
+            AsyncBufferedImage img = new AsyncBufferedImage(clientThread, Constants.ITEM_SPRITE_WIDTH, Constants.ITEM_SPRITE_HEIGHT, BufferedImage.TYPE_INT_ARGB);
+            img.loaded(); // mark as ready so plugins don't NPE
+            return img;
+        }
+        // --- END PATCH ---
+        AsyncBufferedImage img = new AsyncBufferedImage(clientThread, Constants.ITEM_SPRITE_WIDTH, Constants.ITEM_SPRITE_HEIGHT, BufferedImage.TYPE_INT_ARGB);
+        clientThread.invoke(() ->
+        {
+            if (client.getGameState().ordinal() < GameState.LOGIN_SCREEN.ordinal())
+            {
+                return false;
+            }
+            SpritePixels sprite = client.createItemSprite(itemId, quantity, 1, SpritePixels.DEFAULT_SHADOW_COLOR,
+                    stackable ? ItemQuantityMode.ALWAYS : ItemQuantityMode.NEVER, false, CLIENT_DEFAULT_ZOOM);
+            if (sprite == null)
+            {
+                return false;
+            }
+            sprite.toBufferedImage(img);
+            img.loaded();
+            return true;
+        });
+        return img;
+    }
 
 	/**
 	 * Get item sprite image as BufferedImage.

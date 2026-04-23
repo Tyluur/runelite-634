@@ -94,6 +94,10 @@ dependencies {
         runtimeOnly(variantOf(libs.lwjgl.opengl) { classifier("natives-$platform") })
     }
 
+    implementation(files("libs/void-634.jar"))
+    implementation("com.twelvemonkeys.imageio:imageio-jpeg:3.10.1")
+    implementation("com.twelvemonkeys.imageio:imageio-core:3.10.1")
+    implementation("com.twelvemonkeys.imageio:imageio-metadata:3.10.1")
     testImplementation(libs.junit)
     testImplementation(libs.hamcrest)
     testImplementation(libs.mockito)
