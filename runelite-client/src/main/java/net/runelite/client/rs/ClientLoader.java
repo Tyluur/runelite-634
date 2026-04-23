@@ -195,6 +195,7 @@ public class ClientLoader implements Supplier<Client> {
 
     // --- VOID-634 PATCH START ---
     private Client loadVoidClient() throws Exception {
+        final long startTime = System.currentTimeMillis();
         // Configure your Loader statics from system properties
         Class<?> loaderClass = Class.forName("Loader");
         try {
@@ -242,40 +243,105 @@ public class ClientLoader implements Supplier<Client> {
 
         log.info("void-634 Loader initialized");
 
-        // Create a proxy Client that satisfies RuneLite's Guice injection
-        InvocationHandler handler = new InvocationHandler() {
-            @Override
-            public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-                String name = method.getName();
-                Class<?> ret = method.getReturnType();
+        // --- GET THE REAL 634 ARRAYS VIA REFLECTION ---
+        final int[] xpArray;
+        final int[] boostedArray;
+        final int[] realArray;
+        try {
+            Class<?> c186 = Class.forName("Class186");
+            java.lang.reflect.Field fExp = c186.getDeclaredField("anIntArray2497");
+            fExp.setAccessible(true);
+            xpArray = (int[]) fExp.get(null);
 
-                switch (name) {
-                    case "getCanvas":
-                        return loaderApplet;
-                    case "getBuildID":
-                    case "getRevision":
-                        return 634;
-                    case "getGameState":
-                        return GameState.LOGGED_IN;
-                    case "initialize":
-                    case "unblockStartup":
-                    case "setConfiguration":
-                        return null;
-                    case "isClientThread":
-                        return true;
+            Class<?> c161 = Class.forName("Class161");
+            java.lang.reflect.Field fBoost = c161.getDeclaredField("anIntArray2145");
+            fBoost.setAccessible(true);
+            boostedArray = (int[]) fBoost.get(null);
+
+            Class<?> c256 = Class.forName("Class256");
+            java.lang.reflect.Field fReal = c256.getDeclaredField("anIntArray3295");
+            fReal.setAccessible(true);
+            realArray = (int[]) fReal.get(null);
+
+            log.info("hooked 634 skill arrays: xp={}, boost={}, real={}",
+                    xpArray != null, boostedArray != null, realArray != null);// DEBUG: watch Strength XP (skill index 2)
+
+            new Thread(() -> {
+                int lastXp = -1;
+                while (true) {
+                    try {
+                        Thread.sleep(1000);
+                    } catch (InterruptedException ignored) {
+                    }
+                    try {
+                        int cur = xpArray[2]; // 0=Attack, 1=Defence, 2=Strength
+                        if (cur != lastXp) {
+                            log.warn(">>> STRENGTH XP: {} -> {} (delta {})", lastXp, cur, cur - lastXp);
+                            lastXp = cur;
+                        }
+                    } catch (Exception e) {
+                        log.error("watcher error", e);
+                    }
                 }
+            }, "xp-watcher").start();
 
-                if (ret == boolean.class) return false;
-                if (ret == byte.class) return (byte) 0;
-                if (ret == short.class) return (short) 0;
-                if (ret == int.class) return 0;
-                if (ret == long.class) return 0L;
-                if (ret == float.class) return 0f;
-                if (ret == double.class) return 0d;
-                if (ret == char.class) return '\0';
-                return null;
-            }
-        };
+// --- FIRE STAT EVENTS + GAMETICKS FOR XP TRACKER ---
+            new Thread(() -> {
+                try {
+                    // wait for RuneLite injector
+                    com.google.inject.Injector injector = null;
+                    for (int i = 0; i < 60 && injector == null; i++) {
+                        Thread.sleep(500);
+                        try {
+                            Class<?> rl = Class.forName("net.runelite.client.RuneLite");
+                            java.lang.reflect.Field f = rl.getDeclaredField("injector");
+                            f.setAccessible(true);
+                            injector = (com.google.inject.Injector) f.get(null);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (injector == null) {
+                        log.error("injector never became available");
+                        return;
+                    }
+                    final net.runelite.client.eventbus.EventBus bus = injector.getInstance(net.runelite.client.eventbus.EventBus.class);
+                    log.info("stat poster hooked to EventBus");
+
+                    int[] last = xpArray.clone();
+                    long lastTick = 0;
+                    int limit = Math.min(xpArray.length, net.runelite.api.Skill.values().length);
+
+                    while (true) {
+                        Thread.sleep(200);
+
+                        // Post GameTick every 600ms so XP Tracker can finish initializing
+                        long now = System.currentTimeMillis();
+                        if (now - lastTick > 600) {
+                            bus.post(new net.runelite.api.events.GameTick());
+                            lastTick = now;
+                        }
+
+                        // Post StatChanged for any skill that moved
+                        for (int i = 0; i < limit; i++) {
+                            if (xpArray[i] != last[i]) {
+                                net.runelite.api.Skill skill = net.runelite.api.Skill.values()[i];
+                                net.runelite.api.events.StatChanged ev = new net.runelite.api.events.StatChanged(
+                                        skill, xpArray[i], realArray[i], boostedArray[i]
+                                );
+                                bus.post(ev);
+                                log.warn("Posted StatChanged {} -> {}", skill, xpArray[i]);
+                                last[i] = xpArray[i];
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    log.error("stat poster failed", e);
+                }
+            }, "stat-poster").start();
+
+        } catch (Exception e) {
+            throw new RuntimeException("failed to hook 634 skill arrays", e);
+        }
 
         final java.awt.Panel host = new java.awt.Panel(new java.awt.BorderLayout());
         host.add(loaderApplet, java.awt.BorderLayout.CENTER);
@@ -287,27 +353,133 @@ public class ClientLoader implements Supplier<Client> {
                 Client.class.getClassLoader(),
                 new Class<?>[]{Client.class},
                 (proxy, method, args) -> {
-                    String n = method.getName();
-                    switch (n) {
-                        case "getPlayerMenuTypes": return new String[8];
-                        case "getWorldType": return java.util.EnumSet.noneOf(net.runelite.api.WorldType.class);
-                        case "getWorld": return 1;
-                        case "getVarpValue": return 0;
-                        case "getSpriteOverrides": return null;
-                        case "getWidgetSprites": return null;
-                        case "getCanvas": return null;
+                    String methodName = method.getName();
+                    switch (methodName) {
+
                         case "getCanvasWidth": return 765;
                         case "getCanvasHeight": return 503;
-                        case "getGameState": return net.runelite.api.GameState.LOGIN_SCREEN;
-                        case "isClientThread": return true;
-                        case "getVarbitValue": return 0;
                         case "getRealDimensions": return new java.awt.Dimension(765, 503);
-                        case "getViewportXOffset": return 0;
-                        case "getViewportYOffset": return 0;
-                        case "getMouseCanvasPosition": return new net.runelite.api.Point(0, 0);
-                        case "getLocalPlayer": return null;
-                        case "getWidget": return null;
-                        case "createItemSprite": return null;
+                        case "getStretchedDimensions": return new java.awt.Dimension(765, 503);
+
+                        case "setStretchedEnabled":
+                        case "setStretchedIntegerScaling":
+                        case "setStretchedKeepAspectRatio":
+                        case "setStretchedFast":
+                            // store if you want, or just ignore
+                            return null;
+                        case "setScalingFactor":
+                            return null;
+                        case "invalidateStretching":
+                            return null;
+                        case "isStretchedEnabled":
+                        case "isStretchedFast":
+                        case "isStretchedIntegerScaling":
+                        case "isStretchedKeepAspectRatio":
+                            return false;
+                        case "getScalingFactor":
+                            return 100;
+
+                        case "getItemContainers":
+                            return java.util.Collections.emptyList();
+
+                        case "getTopLevelWorldView":
+                        case "getWorldView":
+                            final Class<?> iosClass = net.runelite.api.IndexedObjectSet.class;
+                            final Object emptySet = java.lang.reflect.Proxy.newProxyInstance(
+                                    iosClass.getClassLoader(),
+                                    new Class[]{iosClass},
+                                    (p, m, a) -> {
+                                        String n = m.getName();
+                                        if (n.equals("size") || n.equals("getSize")) return 0;
+                                        if (n.equals("iterator")) return java.util.Collections.emptyIterator();
+                                        if (n.equals("forEach")) return null;
+                                        if (n.equals("isEmpty")) return true;
+                                        if (m.getReturnType() == boolean.class) return false;
+                                        if (m.getReturnType() == int.class) return 0;
+                                        return null;
+                                    });
+
+                            return java.lang.reflect.Proxy.newProxyInstance(
+                                    net.runelite.api.WorldView.class.getClassLoader(),
+                                    new Class[]{net.runelite.api.WorldView.class},
+                                    (wv, m, a) -> {
+                                        String n = m.getName();
+                                        if (n.equals("npcs") || n.equals("players") || n.equals("worldEntities"))
+                                            return emptySet;
+                                        if (n.equals("getScene")) {
+                                            return java.lang.reflect.Proxy.newProxyInstance(
+                                                    net.runelite.api.Scene.class.getClassLoader(),
+                                                    new Class[]{net.runelite.api.Scene.class},
+                                                    (s, sm, sa) -> sm.getName().equals("getTiles")? new net.runelite.api.Tile[4][104][104] : null);
+                                        }
+                                        if (n.equals("getSizeX") || n.equals("getSizeY")) return 0;
+                                        if (m.getReturnType() == int.class) return 0;
+                                        if (m.getReturnType() == boolean.class) return false;
+                                        return null;
+                                    });
+
+                        case "getScene":
+                            // some code calls client.getScene() directly
+                            return null;
+                        case "getCameraX":
+                        case "getCameraY":
+                        case "getCameraZ":
+                        case "getCameraPitch":
+                        case "getCameraYaw":
+                            return 0;
+                        case "getPlane":
+                            return 0;
+                        case "getLocalPlayer":
+                            return java.lang.reflect.Proxy.newProxyInstance(
+                                    net.runelite.api.Player.class.getClassLoader(),
+                                    new Class[]{net.runelite.api.Player.class},
+                                    (p, m, a) -> {
+                                        String name = m.getName();
+                                        if (name.equals("getName")) return "You";
+                                        if (name.equals("getWorldLocation"))
+                                            return new net.runelite.api.coords.WorldPoint(3200, 3200, 0);
+                                        if (name.equals("getLocalLocation"))
+                                            return new net.runelite.api.coords.LocalPoint(0, 0);
+                                        if (name.equals("getCombatLevel")) return 3;
+                                        if (m.getReturnType() == int.class) return 0;
+                                        if (m.getReturnType() == boolean.class) return false;
+                                        return null;
+                                    });
+                        case "getPlayers":
+                            return new java.util.ArrayList<>();
+                        case "getPlayerMenuTypes":
+                            return new String[8];
+                        case "getWorldType":
+                            return java.util.EnumSet.noneOf(net.runelite.api.WorldType.class);
+                        case "getWorld":
+                            return 1;
+                        case "getVarpValue":
+                            return 0;
+                        case "getSpriteOverrides":
+                            return null;
+                        case "getWidgetSprites":
+                            return null;
+                        case "getCanvas":
+                            return null;
+                        case "getGameState":
+                            // Stay on login screen for first 20 seconds so plugins can start without NPEs
+                            return System.currentTimeMillis() - startTime < 20000
+                                    ? net.runelite.api.GameState.LOGIN_SCREEN
+                                    : net.runelite.api.GameState.LOGGED_IN;
+                        case "isClientThread":
+                            return true;
+                        case "getVarbitValue":
+                            return 0;
+                        case "getViewportXOffset":
+                            return 0;
+                        case "getViewportYOffset":
+                            return 0;
+                        case "getMouseCanvasPosition":
+                            return new net.runelite.api.Point(0, 0);
+                        case "getWidget":
+                            return null;
+                        case "createItemSprite":
+                            return null;
                         case "getItemDefinition":
                             // return a dummy that won't NPE on getName()
                             return new net.runelite.api.ItemComposition() {
@@ -346,7 +518,9 @@ public class ClientLoader implements Supplier<Client> {
 
                                 }
 
-                                public String getName() { return ""; }
+                                public String getName() {
+                                    return "";
+                                }
 
                                 @Override
                                 public String getMembersName() {
@@ -363,9 +537,17 @@ public class ClientLoader implements Supplier<Client> {
                                     return 0;
                                 }
 
-                                public int getNote() { return -1; }
-                                public int getLinkedNoteId() { return -1; }
-                                public int getPlaceholderTemplateId() { return -1; }
+                                public int getNote() {
+                                    return -1;
+                                }
+
+                                public int getLinkedNoteId() {
+                                    return -1;
+                                }
+
+                                public int getPlaceholderTemplateId() {
+                                    return -1;
+                                }
 
                                 @Override
                                 public int getPrice() {
@@ -502,8 +684,29 @@ public class ClientLoader implements Supplier<Client> {
                                     return 0;
                                 }
 
-                                public int getPlaceholderId() { return -1; }
+                                public int getPlaceholderId() {
+                                    return -1;
+                                }
                             };
+
+                        case "getSkillExperiences":
+                            return xpArray;
+                        case "getBoostedLevels":
+                        case "getCurrentLevels":
+                            return boostedArray;
+                        case "getRealLevels":
+                        case "getLevels":
+                            return realArray;
+                        case "getBoostedSkillLevel":
+                            net.runelite.api.Skill skill = (net.runelite.api.Skill) args[0];
+                            return boostedArray[skill.ordinal()];
+                        case "getRealSkillLevel":
+                            net.runelite.api.Skill skill2 = (net.runelite.api.Skill) args[0];
+                            return realArray[skill2.ordinal()];
+                        case "getSkillExperience":
+                            net.runelite.api.Skill skill3 = (net.runelite.api.Skill) args[0];
+                            return xpArray[skill3.ordinal()];
+
                         default:
                             Class<?> rt = method.getReturnType();
                             if (rt == boolean.class) return false;
